@@ -1,5 +1,5 @@
+import AppKit
 import Foundation
-import SwiftUI
 
 struct AgyUsageResponse: Decodable {
     let status: String
@@ -16,12 +16,10 @@ struct AgyUsageData: Decodable {
     let groups: [UsageGroup]
 }
 
-struct UsageGroup: Decodable, Identifiable {
+struct UsageGroup: Decodable {
     let name: String
     let description: String?
     let buckets: [UsageBucket]
-
-    var id: String { name }
 
     var shortName: String {
         let lower = name.lowercased()
@@ -30,18 +28,11 @@ struct UsageGroup: Decodable, Identifiable {
         return name
     }
 
-    var menuBarLabel: String {
+    var accentColor: NSColor {
         let lower = name.lowercased()
-        if lower.contains("gemini") { return "G" }
-        if lower.contains("claude") || lower.contains("gpt") { return "C" }
-        return String(name.prefix(1)).uppercased()
-    }
-
-    var accentColor: Color {
-        let lower = name.lowercased()
-        if lower.contains("gemini") { return Color(red: 0.26, green: 0.52, blue: 0.96) }
-        if lower.contains("claude") || lower.contains("gpt") { return Color(red: 0.85, green: 0.47, blue: 0.34) }
-        return .accentColor
+        if lower.contains("gemini") { return NSColor(red: 0.26, green: 0.52, blue: 0.96, alpha: 1) }
+        if lower.contains("claude") || lower.contains("gpt") { return NSColor(red: 0.85, green: 0.47, blue: 0.34, alpha: 1) }
+        return .controlAccentColor
     }
 
     var weeklyBucket: UsageBucket? {
@@ -52,13 +43,16 @@ struct UsageGroup: Decodable, Identifiable {
         buckets.first { $0.window == "5h" }
     }
 
-    var effectiveMinPercent: Int {
-        let minFraction = buckets.map(\.remainingFraction).min() ?? 1.0
-        return Int((minFraction * 100).rounded())
+    var sortedBuckets: [UsageBucket] {
+        buckets.sorted { a, b in
+            if a.window == "5h" && b.window != "5h" { return true }
+            if a.window != "5h" && b.window == "5h" { return false }
+            return a.name < b.name
+        }
     }
 }
 
-struct UsageBucket: Decodable, Identifiable {
+struct UsageBucket: Decodable {
     let id: String
     let name: String
     let description: String?
@@ -72,8 +66,12 @@ struct UsageBucket: Decodable, Identifiable {
         case resetTime = "reset_time"
     }
 
+    var clampedFraction: Double {
+        max(0, min(1, remainingFraction))
+    }
+
     var percentInt: Int {
-        Int((max(0, min(1, remainingFraction)) * 100).rounded())
+        Int((clampedFraction * 100).rounded())
     }
 
     var windowLabel: String {
@@ -84,25 +82,34 @@ struct UsageBucket: Decodable, Identifiable {
         }
     }
 
-    var statusColor: Color {
+    var statusColor: NSColor {
         if remainingFraction > 0.50 {
-            return Color(red: 0.20, green: 0.78, blue: 0.45)
+            return NSColor(red: 0.20, green: 0.78, blue: 0.45, alpha: 1)
         } else if remainingFraction > 0.20 {
-            return Color(red: 0.96, green: 0.65, blue: 0.14)
+            return NSColor(red: 0.96, green: 0.65, blue: 0.14, alpha: 1)
         } else {
-            return Color(red: 0.95, green: 0.30, blue: 0.30)
+            return NSColor(red: 0.95, green: 0.30, blue: 0.30, alpha: 1)
         }
     }
 
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoStandard: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
     var parsedResetDate: Date? {
         guard let resetTime = resetTime else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: resetTime), date.timeIntervalSince1970 > 86400 {
+        if let date = Self.isoFractional.date(from: resetTime), date.timeIntervalSince1970 > 86400 {
             return date
         }
-        formatter.formatOptions = [.withInternetDateTime]
-        if let date = formatter.date(from: resetTime), date.timeIntervalSince1970 > 86400 {
+        if let date = Self.isoStandard.date(from: resetTime), date.timeIntervalSince1970 > 86400 {
             return date
         }
         return nil
@@ -131,21 +138,7 @@ struct UsageBucket: Decodable, Identifiable {
     }
 }
 
-enum WidgetPinMode: String, CaseIterable {
+enum WidgetPinMode: String {
     case desktop = "desktop"
     case floating = "floating"
-
-    var label: String {
-        switch self {
-        case .desktop: return "On Desktop"
-        case .floating: return "Always on Top"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .desktop: return "menubar.dock.rectangle"
-        case .floating: return "pin.fill"
-        }
-    }
 }

@@ -23,8 +23,7 @@ swiftc -O \
     "$ROOT_DIR/Sources/DesktopWidgetWindow.swift" \
     "$ROOT_DIR/Sources/main.swift" \
     -framework AppKit \
-    -framework SwiftUI \
-    -framework Combine \
+    -framework IOKit \
     -o "$APP_DIR/Contents/MacOS/AntigravityUsage"
 
 # Ad-hoc code sign so macOS allows clean execution

@@ -1,50 +1,106 @@
+import AppKit
 import Foundation
-import Combine
+import IOKit.ps
 
-final class UsageService: ObservableObject {
-    @Published var groups: [UsageGroup] = []
-    @Published var overviewDescription: String?
-    @Published var isLoading: Bool = false
-    @Published var errorMessage: String?
-    @Published var lastUpdated: Date?
-    @Published var now: Date = Date()
+final class UsageService {
+    private(set) var groups: [UsageGroup] = []
+    private(set) var isLoading: Bool = false
+    private(set) var errorMessage: String?
+    private(set) var lastUpdated: Date?
 
-    @Published var refreshIntervalMinutes: Int {
+    var onChange: (() -> Void)?
+
+    /// Base refresh interval in minutes (0 = manual only). Default: 15 min.
+    /// Automatically doubled when running on battery to save energy.
+    var refreshIntervalMinutes: Int {
         didSet {
             UserDefaults.standard.set(refreshIntervalMinutes, forKey: "refreshIntervalMinutes")
-            restartRefreshTimer()
+            scheduleNextRefresh()
+            onChange?()
         }
     }
 
     private var refreshTimer: Timer?
-    private var clockTimer: Timer?
-    private let queue = DispatchQueue(label: "com.antigravity.usage-fetch", qos: .userInitiated)
+    private var isPausedForSleep: Bool = false
+    private let queue = DispatchQueue(label: "com.antigravity.usage-fetch", qos: .utility)
 
     init() {
-        let saved = UserDefaults.standard.integer(forKey: "refreshIntervalMinutes")
-        self.refreshIntervalMinutes = saved > 0 ? saved : 5
-        startTimers()
+        if UserDefaults.standard.object(forKey: "refreshIntervalMinutes") != nil {
+            self.refreshIntervalMinutes = UserDefaults.standard.integer(forKey: "refreshIntervalMinutes")
+        } else {
+            self.refreshIntervalMinutes = 15
+        }
+        observeSystemSleep()
+        scheduleNextRefresh()
         refresh()
     }
 
     deinit {
         refreshTimer?.invalidate()
-        clockTimer?.invalidate()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
-    private func startTimers() {
-        restartRefreshTimer()
-        clockTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            self?.now = Date()
+    static var isOnBatteryPower: Bool {
+        guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let type = IOPSGetProvidingPowerSourceType(snapshot)?.takeRetainedValue() as? String else {
+            return false
         }
+        return type == kIOPSBatteryPowerValue
     }
 
-    private func restartRefreshTimer() {
+    var effectiveIntervalMinutes: Int {
+        guard refreshIntervalMinutes > 0 else { return 0 }
+        return Self.isOnBatteryPower ? refreshIntervalMinutes * 2 : refreshIntervalMinutes
+    }
+
+    private func observeSystemSleep() {
+        let nc = NSWorkspace.shared.notificationCenter
+        nc.addObserver(self, selector: #selector(handlePause), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handlePause), name: NSWorkspace.willSleepNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handlePause), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+
+        nc.addObserver(self, selector: #selector(handleResume), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleResume), name: NSWorkspace.didWakeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleResume), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+    }
+
+    @objc private func handlePause() {
+        isPausedForSleep = true
         refreshTimer?.invalidate()
-        let interval = TimeInterval(max(1, refreshIntervalMinutes) * 60)
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            self?.refresh()
+        refreshTimer = nil
+    }
+
+    @objc private func handleResume() {
+        guard isPausedForSleep else { return }
+        isPausedForSleep = false
+        let mins = effectiveIntervalMinutes
+        if mins > 0 {
+            let staleThreshold = TimeInterval(mins * 60)
+            if lastUpdated == nil || Date().timeIntervalSince(lastUpdated!) >= staleThreshold {
+                refresh()
+            }
         }
+        scheduleNextRefresh()
+    }
+
+    private func scheduleNextRefresh() {
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+        guard !isPausedForSleep else { return }
+
+        let mins = effectiveIntervalMinutes
+        guard mins > 0 else { return }
+
+        let interval = TimeInterval(mins * 60)
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            self.refresh()
+            self.scheduleNextRefresh()
+        }
+        // Coalesce wakeups with system timers so macOS App Nap stays active
+        timer.tolerance = interval * 0.25
+        RunLoop.main.add(timer, forMode: .common)
+        refreshTimer = timer
     }
 
     static func resolveAgyPath() -> String? {
@@ -64,26 +120,24 @@ final class UsageService: ObservableObject {
 
     func refresh() {
         guard !isLoading else { return }
-        DispatchQueue.main.async {
-            self.isLoading = true
-            self.errorMessage = nil
-        }
+        isLoading = true
+        errorMessage = nil
+        onChange?()
 
         queue.async { [weak self] in
             guard let self = self else { return }
             let result = self.runAgyUsage()
             DispatchQueue.main.async {
                 self.isLoading = false
-                self.now = Date()
                 switch result {
                 case .success(let data):
                     self.groups = data.groups
-                    self.overviewDescription = data.description
                     self.lastUpdated = Date()
                     self.errorMessage = nil
                 case .failure(let error):
                     self.errorMessage = error.localizedDescription
                 }
+                self.onChange?()
             }
         }
     }
@@ -163,8 +217,8 @@ final class UsageService: ObservableObject {
     }
 
     private func extractJSONObject(from data: Data) -> Data? {
-        guard let str = String(data: data, encoding: .utf8) else { return nil }
-        guard let start = str.firstIndex(of: "{"),
+        guard let str = String(data: data, encoding: .utf8),
+              let start = str.firstIndex(of: "{"),
               let end = str.lastIndex(of: "}") else {
             return nil
         }
@@ -188,7 +242,7 @@ final class UsageService: ObservableObject {
         return parts.isEmpty ? "—" : parts.joined(separator: " · ")
     }
 
-    var lastUpdatedText: String {
+    func lastUpdatedText(now: Date = Date()) -> String {
         guard let updated = lastUpdated else {
             return isLoading ? "Fetching…" : "Not yet updated"
         }

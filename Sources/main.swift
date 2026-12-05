@@ -1,13 +1,11 @@
 import AppKit
-import Combine
-import SwiftUI
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let service = UsageService()
     private var statusItem: NSStatusItem!
-    private var popover: NSPopover!
+    private var popover: NSPopover?
+    private var popoverCardView: UsageCardNSView?
     private var desktopWindow: DesktopWidgetWindow?
-    private var cancellables = Set<AnyCancellable>()
     private var eventMonitor: Any?
 
     private let launchAgentLabel = "com.antigravity.usage-widget"
@@ -45,11 +43,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-
         setupStatusItem()
-        setupPopover()
-        setupDesktopWidget()
-        observeService()
+
+        service.onChange = { [weak self] in
+            self?.syncUI()
+        }
+
+        if isDesktopWidgetVisible {
+            showDesktopWidget()
+        }
+        syncUI()
+    }
+
+    private func makeActions() -> UsageCardActions {
+        UsageCardActions(
+            onRefresh: { [weak self] in self?.service.refresh() },
+            onToggleDesktopWidget: { [weak self] in self?.toggleDesktopWidget() },
+            onCyclePinMode: { [weak self] in self?.cyclePinMode() },
+            onSelectInterval: { [weak self] mins in self?.service.refreshIntervalMinutes = mins },
+            onToggleLaunchAtLogin: { [weak self] in self?.toggleLaunchAtLogin() },
+            onQuit: { NSApp.terminate(nil) }
+        )
     }
 
     private func setupStatusItem() {
@@ -68,62 +82,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
     }
 
-    private func setupPopover() {
-        popover = NSPopover()
-        popover.behavior = .transient
-        popover.animates = true
-        refreshPopoverContent()
-    }
+    private func syncUI() {
+        statusItem.button?.title = " " + service.menuBarSummary
 
-    private func makeCardView(isDesktopWidget: Bool) -> UsageCardView {
-        UsageCardView(
-            service: service,
-            isDesktopWidget: isDesktopWidget,
-            isDesktopWidgetVisible: isDesktopWidgetVisible,
-            pinMode: pinMode,
-            launchAtLogin: isLaunchAtLoginEnabled,
-            onToggleDesktopWidget: { [weak self] in
-                self?.toggleDesktopWidget()
-            },
-            onCyclePinMode: { [weak self] in
-                self?.cyclePinMode()
-            },
-            onToggleLaunchAtLogin: { [weak self] in
-                self?.toggleLaunchAtLogin()
-            },
-            onQuit: {
-                NSApp.terminate(nil)
-            }
-        )
-    }
-
-    private func refreshPopoverContent() {
-        let controller = NSHostingController(rootView: makeCardView(isDesktopWidget: false))
-        popover.contentViewController = controller
-    }
-
-    private func setupDesktopWidget() {
-        let window = DesktopWidgetWindow(rootView: makeCardView(isDesktopWidget: true), pinMode: pinMode)
-        desktopWindow = window
-        if isDesktopWidgetVisible {
-            window.orderFrontRegardless()
+        if let card = popoverCardView {
+            card.update(
+                service: service,
+                isDesktopWidgetVisible: isDesktopWidgetVisible,
+                pinMode: pinMode,
+                launchAtLogin: isLaunchAtLoginEnabled
+            )
+            card.layoutSubtreeIfNeeded()
+            popover?.contentSize = card.fittingSize
         }
-    }
 
-    private func refreshDesktopWidgetContent() {
-        desktopWindow?.updateRootView(makeCardView(isDesktopWidget: true))
-    }
-
-    private func observeService() {
-        service.$groups
-            .combineLatest(service.$isLoading)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _, _ in
-                guard let self = self else { return }
-                self.statusItem.button?.title = " " + self.service.menuBarSummary
-                self.refreshDesktopWidgetContent()
-            }
-            .store(in: &cancellables)
+        if let window = desktopWindow {
+            window.cardView.update(
+                service: service,
+                isDesktopWidgetVisible: isDesktopWidgetVisible,
+                pinMode: pinMode,
+                launchAtLogin: isLaunchAtLoginEnabled
+            )
+            window.resizeToFitContent()
+        }
     }
 
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
@@ -139,24 +120,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func togglePopover(_ sender: NSStatusBarButton) {
-        if popover.isShown {
+        if let pop = popover, pop.isShown {
             closePopover()
-        } else {
-            refreshPopoverContent()
-            popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
-            NSApp.activate(ignoringOtherApps: true)
-            eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-                self?.closePopover()
-            }
+            return
+        }
+
+        let card = UsageCardNSView(isDesktopWidget: false, actions: makeActions())
+        card.update(
+            service: service,
+            isDesktopWidgetVisible: isDesktopWidgetVisible,
+            pinMode: pinMode,
+            launchAtLogin: isLaunchAtLoginEnabled
+        )
+        card.layoutSubtreeIfNeeded()
+
+        let vc = NSViewController()
+        vc.view = card
+
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = true
+        pop.delegate = self
+        pop.contentViewController = vc
+        pop.contentSize = card.fittingSize
+
+        popover = pop
+        popoverCardView = card
+
+        pop.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+        NSApp.activate(ignoringOtherApps: true)
+
+        eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            self?.closePopover()
         }
     }
 
     private func closePopover() {
-        popover.performClose(nil)
+        popover?.performClose(nil)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
         if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
             eventMonitor = nil
         }
+        // Release popover views immediately to keep idle RAM minimal
+        popover?.contentViewController = nil
+        popover = nil
+        popoverCardView = nil
     }
 
     private func showContextMenu() {
@@ -188,16 +199,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuToggleLogin() { toggleLaunchAtLogin() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
 
+    private func showDesktopWidget() {
+        if desktopWindow == nil {
+            desktopWindow = DesktopWidgetWindow(actions: makeActions(), pinMode: pinMode)
+        }
+        desktopWindow?.applyPinMode(pinMode)
+        syncUI()
+        desktopWindow?.orderFrontRegardless()
+    }
+
     private func toggleDesktopWidget() {
         isDesktopWidgetVisible.toggle()
         if isDesktopWidgetVisible {
-            refreshDesktopWidgetContent()
-            desktopWindow?.applyPinMode(pinMode)
-            desktopWindow?.orderFrontRegardless()
+            showDesktopWidget()
         } else {
             desktopWindow?.orderOut(nil)
+            desktopWindow = nil
         }
-        refreshPopoverContent()
+        syncUI()
     }
 
     private func cyclePinMode() {
@@ -206,8 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if isDesktopWidgetVisible {
             desktopWindow?.orderFrontRegardless()
         }
-        refreshDesktopWidgetContent()
-        refreshPopoverContent()
+        syncUI()
     }
 
     private func toggleLaunchAtLogin() {
@@ -228,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try? data.write(to: launchAgentURL)
             }
         }
-        refreshPopoverContent()
+        syncUI()
     }
 }
 

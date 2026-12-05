@@ -1,14 +1,15 @@
 import AppKit
-import SwiftUI
 
 final class DesktopWidgetWindow: NSPanel {
     private static let posXKey = "desktopWidgetPosX"
     private static let posYKey = "desktopWidgetPosY"
 
-    private let visualEffectView = NSVisualEffectView()
+    private let backdropView = NSView()
+    let cardView: UsageCardNSView
 
-    init<Content: View>(rootView: Content, pinMode: WidgetPinMode) {
-        let initialRect = NSRect(x: 40, y: 40, width: 304, height: 240)
+    init(actions: UsageCardActions, pinMode: WidgetPinMode) {
+        self.cardView = UsageCardNSView(isDesktopWidget: true, actions: actions)
+        let initialRect = NSRect(x: 40, y: 40, width: 296, height: 220)
         super.init(
             contentRect: initialRect,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -22,30 +23,27 @@ final class DesktopWidgetWindow: NSPanel {
         isMovableByWindowBackground = true
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
-        animationBehavior = .utilityWindow
+        animationBehavior = .none
 
         applyPinMode(pinMode)
 
-        visualEffectView.material = .hudWindow
-        visualEffectView.blendingMode = .behindWindow
-        visualEffectView.state = .active
-        visualEffectView.wantsLayer = true
-        visualEffectView.layer?.cornerRadius = 18
-        visualEffectView.layer?.masksToBounds = true
-        visualEffectView.layer?.borderWidth = 1
-        visualEffectView.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+        // Lightweight translucent CALayer surface (no live GPU backdrop blur)
+        backdropView.wantsLayer = true
+        backdropView.layer?.cornerRadius = 16
+        backdropView.layer?.masksToBounds = true
+        backdropView.layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.88).cgColor
+        backdropView.layer?.borderWidth = 1
+        backdropView.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.14).cgColor
 
-        let hosting = NSHostingView(rootView: rootView)
-        hosting.translatesAutoresizingMaskIntoConstraints = false
-        visualEffectView.addSubview(hosting)
+        backdropView.addSubview(cardView)
         NSLayoutConstraint.activate([
-            hosting.leadingAnchor.constraint(equalTo: visualEffectView.leadingAnchor),
-            hosting.trailingAnchor.constraint(equalTo: visualEffectView.trailingAnchor),
-            hosting.topAnchor.constraint(equalTo: visualEffectView.topAnchor),
-            hosting.bottomAnchor.constraint(equalTo: visualEffectView.bottomAnchor)
+            cardView.leadingAnchor.constraint(equalTo: backdropView.leadingAnchor),
+            cardView.trailingAnchor.constraint(equalTo: backdropView.trailingAnchor),
+            cardView.topAnchor.constraint(equalTo: backdropView.topAnchor),
+            cardView.bottomAnchor.constraint(equalTo: backdropView.bottomAnchor)
         ])
 
-        contentView = visualEffectView
+        contentView = backdropView
         restoreOrPlaceDefaultPosition()
 
         NotificationCenter.default.addObserver(
@@ -56,27 +54,20 @@ final class DesktopWidgetWindow: NSPanel {
         )
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    func updateRootView<Content: View>(_ rootView: Content) {
-        for subview in visualEffectView.subviews {
-            subview.removeFromSuperview()
-        }
-        let hosting = NSHostingView(rootView: rootView)
-        hosting.translatesAutoresizingMaskIntoConstraints = false
-        visualEffectView.addSubview(hosting)
-        NSLayoutConstraint.activate([
-            hosting.leadingAnchor.constraint(equalTo: visualEffectView.leadingAnchor),
-            hosting.trailingAnchor.constraint(equalTo: visualEffectView.trailingAnchor),
-            hosting.topAnchor.constraint(equalTo: visualEffectView.topAnchor),
-            hosting.bottomAnchor.constraint(equalTo: visualEffectView.bottomAnchor)
-        ])
-        let fitting = hosting.fittingSize
-        if fitting.height > 80 {
+    func resizeToFitContent() {
+        backdropView.layoutSubtreeIfNeeded()
+        let size = cardView.fittingSize
+        if size.height > 60 {
             let currentTop = frame.maxY
             setFrame(
-                NSRect(x: frame.origin.x, y: currentTop - fitting.height, width: fitting.width, height: fitting.height),
+                NSRect(x: frame.origin.x, y: currentTop - size.height, width: size.width, height: size.height),
                 display: true
             )
         }

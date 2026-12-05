@@ -1,334 +1,439 @@
-import SwiftUI
+import AppKit
 
-struct UsageCardView: View {
-    @ObservedObject var service: UsageService
-    let isDesktopWidget: Bool
-    let isDesktopWidgetVisible: Bool
-    let pinMode: WidgetPinMode
-    let launchAtLogin: Bool
+final class CapsuleProgressBar: NSView {
+    private let trackLayer = CALayer()
+    private let fillLayer = CALayer()
+    var fraction: CGFloat = 0 { didSet { needsLayout = true } }
+    var fillColor: NSColor = .systemGreen { didSet { needsLayout = true } }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.addSublayer(trackLayer)
+        layer?.addSublayer(fillLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        let radius = h / 2
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        trackLayer.frame = bounds
+        trackLayer.cornerRadius = radius
+        trackLayer.backgroundColor = NSColor.labelColor.withAlphaComponent(0.10).cgColor
+
+        let clamped = max(0, min(1, fraction))
+        let fillW = max(4, bounds.width * clamped)
+        fillLayer.frame = CGRect(x: 0, y: 0, width: fillW, height: h)
+        fillLayer.cornerRadius = radius
+        fillLayer.backgroundColor = fillColor.cgColor
+        CATransaction.commit()
+    }
+}
+
+struct UsageCardActions {
+    let onRefresh: () -> Void
     let onToggleDesktopWidget: () -> Void
     let onCyclePinMode: () -> Void
+    let onSelectInterval: (Int) -> Void
     let onToggleLaunchAtLogin: () -> Void
     let onQuit: () -> Void
+}
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            headerView
+final class UsageCardNSView: NSView {
+    private let isDesktopWidget: Bool
+    private let actions: UsageCardActions
 
-            if let error = service.errorMessage, service.groups.isEmpty {
-                errorView(message: error)
-            } else if service.groups.isEmpty {
-                loadingPlaceholder
-            } else {
-                VStack(spacing: 10) {
-                    ForEach(service.groups) { group in
-                        GroupUsageCard(group: group, now: service.now)
-                    }
-                }
-            }
+    private let stack = NSStackView()
+    private let subtitleLabel = NSTextField(labelWithString: "")
+    private let refreshButton = NSButton()
+    private var pinButton: NSButton?
+    private let contentStack = NSStackView()
+    private let footerStack = NSStackView()
+    private var toggleWidgetButton: NSButton?
+    private var footerPinButton: NSButton?
+    private var intervalPopup: NSPopUpButton?
+    private var loginButton: NSButton?
 
-            if let error = service.errorMessage, !service.groups.isEmpty {
-                HStack(spacing: 5) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10))
-                        .foregroundColor(.orange)
-                    Text(error)
-                        .font(.system(size: 10))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
-            footerView
-        }
-        .padding(14)
-        .frame(width: isDesktopWidget ? 304 : 320)
+    init(isDesktopWidget: Bool, actions: UsageCardActions) {
+        self.isDesktopWidget = isDesktopWidget
+        self.actions = actions
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        setupUI()
     }
 
-    private var headerView: some View {
-        HStack(spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.25, green: 0.52, blue: 0.98),
-                                Color(red: 0.58, green: 0.36, blue: 0.96)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 24, height: 24)
-                Image(systemName: "sparkles")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white)
-            }
+    required init?(coder: NSCoder) { fatalError() }
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Antigravity Usage")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.primary)
-                Text(service.lastUpdatedText)
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
-            }
+    private func setupUI() {
+        let cardWidth: CGFloat = isDesktopWidget ? 296 : 312
+        widthAnchor.constraint(equalToConstant: cardWidth).isActive = true
 
-            Spacer()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
 
-            if isDesktopWidget {
-                HStack(spacing: 4) {
-                    Button(action: onCyclePinMode) {
-                        Image(systemName: pinMode.icon)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(pinMode == .floating ? .accentColor : .secondary)
-                            .frame(width: 22, height: 22)
-                            .background(Color.primary.opacity(0.06))
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(pinMode == .floating ? "Pinned: Always on Top (click for Desktop)" : "Pinned: On Desktop (click for Always on Top)")
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12)
+        ])
 
-                    Button(action: onToggleDesktopWidget) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(.secondary)
-                            .frame(width: 22, height: 22)
-                            .background(Color.primary.opacity(0.06))
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Hide Desktop Widget")
-                }
-            }
+        stack.addArrangedSubview(buildHeader())
 
-            Button(action: { service.refresh() }) {
-                Group {
-                    if service.isLoading {
-                        ProgressView()
-                            .controlSize(.small)
-                            .scaleEffect(0.65)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(.secondary)
-                    }
-                }
-                .frame(width: 24, height: 24)
-                .background(Color.primary.opacity(0.06))
-                .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(service.isLoading)
-            .help("Refresh usage now")
-        }
-    }
+        contentStack.orientation = .vertical
+        contentStack.alignment = .leading
+        contentStack.spacing = 8
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(contentStack)
+        contentStack.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-    private var loadingPlaceholder: some View {
-        VStack(spacing: 8) {
-            ProgressView()
-                .controlSize(.small)
-            Text("Checking Antigravity quotas…")
-                .font(.system(size: 11))
-                .foregroundColor(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 24)
-    }
-
-    private func errorView(message: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundColor(.orange)
-                Text("Couldn't fetch usage")
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            Text(message)
-                .font(.system(size: 11))
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("Retry") {
-                service.refresh()
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .padding(.top, 2)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    @ViewBuilder
-    private var footerView: some View {
         if !isDesktopWidget {
-            Divider()
-                .opacity(0.5)
+            let sep = NSBox()
+            sep.boxType = .separator
+            sep.translatesAutoresizingMaskIntoConstraints = false
+            stack.addArrangedSubview(sep)
+            sep.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-            VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    Button(action: onToggleDesktopWidget) {
-                        HStack(spacing: 5) {
-                            Image(systemName: isDesktopWidgetVisible ? "macwindow.badge.plus" : "macwindow")
-                                .font(.system(size: 11))
-                            Text(isDesktopWidgetVisible ? "Hide Desktop Widget" : "Show Desktop Widget")
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(isDesktopWidgetVisible ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06))
-                        .foregroundColor(isDesktopWidgetVisible ? .accentColor : .primary)
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
+            buildFooter()
+            stack.addArrangedSubview(footerStack)
+            footerStack.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+    }
 
-                    if isDesktopWidgetVisible {
-                        Button(action: onCyclePinMode) {
-                            HStack(spacing: 4) {
-                                Image(systemName: pinMode.icon)
-                                    .font(.system(size: 10))
-                                Text(pinMode == .floating ? "Top" : "Desktop")
-                                    .font(.system(size: 11, weight: .medium))
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(Color.primary.opacity(0.06))
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Switch between Desktop wallpaper level and Always on Top")
-                    }
-                }
+    private func buildHeader() -> NSView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
 
-                HStack {
-                    Menu {
-                        ForEach([1, 5, 15, 30], id: \.self) { mins in
-                            Button {
-                                service.refreshIntervalMinutes = mins
-                            } label: {
-                                if service.refreshIntervalMinutes == mins {
-                                    Text("Every \(mins) min ✓")
-                                } else {
-                                    Text("Every \(mins) min")
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "clock")
-                                .font(.system(size: 10))
-                            Text("\(service.refreshIntervalMinutes)m")
-                                .font(.system(size: 11))
-                        }
-                        .foregroundColor(.secondary)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+        let badge = NSView()
+        badge.wantsLayer = true
+        badge.layer?.backgroundColor = NSColor(red: 0.36, green: 0.45, blue: 0.96, alpha: 1).cgColor
+        badge.layer?.cornerRadius = 6
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            badge.widthAnchor.constraint(equalToConstant: 24),
+            badge.heightAnchor.constraint(equalToConstant: 24)
+        ])
 
-                    Spacer()
+        let icon = NSImageView()
+        if let img = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil) {
+            icon.image = img
+            icon.contentTintColor = .white
+        }
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        badge.addSubview(icon)
+        NSLayoutConstraint.activate([
+            icon.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 13),
+            icon.heightAnchor.constraint(equalToConstant: 13)
+        ])
+        row.addArrangedSubview(badge)
 
-                    Button(action: onToggleLaunchAtLogin) {
-                        HStack(spacing: 4) {
-                            Image(systemName: launchAtLogin ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 10))
-                                .foregroundColor(launchAtLogin ? .accentColor : .secondary)
-                            Text("Start at Login")
-                                .font(.system(size: 11))
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .buttonStyle(.plain)
+        let titleStack = NSStackView()
+        titleStack.orientation = .vertical
+        titleStack.alignment = .leading
+        titleStack.spacing = 1
 
-                    Spacer()
+        let title = NSTextField(labelWithString: "Antigravity Usage")
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.textColor = .labelColor
 
-                    Button(action: onQuit) {
-                        Text("Quit")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
+        subtitleLabel.font = .systemFont(ofSize: 10)
+        subtitleLabel.textColor = .secondaryLabelColor
+
+        titleStack.addArrangedSubview(title)
+        titleStack.addArrangedSubview(subtitleLabel)
+        row.addArrangedSubview(titleStack)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        row.addArrangedSubview(spacer)
+
+        if isDesktopWidget {
+            let pin = makeIconButton(symbol: "menubar.dock.rectangle", tooltip: "Toggle Desktop / Always on Top", action: #selector(didTapPin))
+            pinButton = pin
+            row.addArrangedSubview(pin)
+
+            let close = makeIconButton(symbol: "xmark", tooltip: "Hide Desktop Widget", action: #selector(didTapToggleWidget))
+            row.addArrangedSubview(close)
+        }
+
+        configureIconButton(refreshButton, symbol: "arrow.clockwise", tooltip: "Refresh usage now", action: #selector(didTapRefresh))
+        row.addArrangedSubview(refreshButton)
+
+        row.widthAnchor.constraint(equalToConstant: isDesktopWidget ? 268 : 284).isActive = true
+        return row
+    }
+
+    private func buildFooter() {
+        footerStack.orientation = .vertical
+        footerStack.alignment = .leading
+        footerStack.spacing = 8
+        footerStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let topRow = NSStackView()
+        topRow.orientation = .horizontal
+        topRow.spacing = 6
+
+        let toggleBtn = NSButton(title: "Show Desktop Widget", target: self, action: #selector(didTapToggleWidget))
+        toggleBtn.bezelStyle = .rounded
+        toggleBtn.controlSize = .small
+        toggleWidgetButton = toggleBtn
+        topRow.addArrangedSubview(toggleBtn)
+
+        let pinBtn = NSButton(title: "Desktop", target: self, action: #selector(didTapPin))
+        pinBtn.bezelStyle = .rounded
+        pinBtn.controlSize = .small
+        footerPinButton = pinBtn
+        topRow.addArrangedSubview(pinBtn)
+
+        footerStack.addArrangedSubview(topRow)
+
+        let bottomRow = NSStackView()
+        bottomRow.orientation = .horizontal
+        bottomRow.alignment = .centerY
+        bottomRow.spacing = 8
+
+        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        popup.controlSize = .small
+        popup.font = .systemFont(ofSize: 11)
+        popup.isBordered = false
+        for (title, tag) in [("5m", 5), ("15m", 15), ("30m", 30), ("Manual", 0)] {
+            popup.addItem(withTitle: title)
+            popup.lastItem?.tag = tag
+        }
+        popup.target = self
+        popup.action = #selector(didSelectInterval(_:))
+        intervalPopup = popup
+        bottomRow.addArrangedSubview(popup)
+
+        let loginBtn = NSButton(checkboxWithTitle: "Login", target: self, action: #selector(didTapLogin))
+        loginBtn.controlSize = .small
+        loginBtn.font = .systemFont(ofSize: 11)
+        loginButton = loginBtn
+        bottomRow.addArrangedSubview(loginBtn)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        bottomRow.addArrangedSubview(spacer)
+
+        let quitBtn = NSButton(title: "Quit", target: self, action: #selector(didTapQuit))
+        quitBtn.bezelStyle = .inline
+        quitBtn.isBordered = false
+        quitBtn.font = .systemFont(ofSize: 11, weight: .medium)
+        quitBtn.contentTintColor = .secondaryLabelColor
+        bottomRow.addArrangedSubview(quitBtn)
+
+        footerStack.addArrangedSubview(bottomRow)
+        bottomRow.widthAnchor.constraint(equalTo: footerStack.widthAnchor).isActive = true
+    }
+
+    private func makeIconButton(symbol: String, tooltip: String, action: Selector) -> NSButton {
+        let btn = NSButton()
+        configureIconButton(btn, symbol: symbol, tooltip: tooltip, action: action)
+        return btn
+    }
+
+    private func configureIconButton(_ btn: NSButton, symbol: String, tooltip: String, action: Selector) {
+        btn.isBordered = false
+        btn.wantsLayer = true
+        btn.layer?.cornerRadius = 11
+        btn.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
+        btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
+        btn.contentTintColor = .secondaryLabelColor
+        btn.toolTip = tooltip
+        btn.target = self
+        btn.action = action
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            btn.widthAnchor.constraint(equalToConstant: 22),
+            btn.heightAnchor.constraint(equalToConstant: 22)
+        ])
+    }
+
+    func update(
+        service: UsageService,
+        isDesktopWidgetVisible: Bool,
+        pinMode: WidgetPinMode,
+        launchAtLogin: Bool
+    ) {
+        let now = Date()
+        let powerNote = UsageService.isOnBatteryPower && service.refreshIntervalMinutes > 0
+            ? " · Battery \(service.effectiveIntervalMinutes)m"
+            : ""
+        subtitleLabel.stringValue = service.lastUpdatedText(now: now) + powerNote
+        refreshButton.isEnabled = !service.isLoading
+        refreshButton.alphaValue = service.isLoading ? 0.45 : 1.0
+
+        if let pin = pinButton {
+            pin.image = NSImage(
+                systemSymbolName: pinMode == .floating ? "pin.fill" : "menubar.dock.rectangle",
+                accessibilityDescription: nil
+            )
+            pin.contentTintColor = pinMode == .floating ? .controlAccentColor : .secondaryLabelColor
+        }
+
+        toggleWidgetButton?.title = isDesktopWidgetVisible ? "Hide Desktop Widget" : "Show Desktop Widget"
+        footerPinButton?.isHidden = !isDesktopWidgetVisible
+        footerPinButton?.title = pinMode == .floating ? "Top" : "Desktop"
+        intervalPopup?.selectItem(withTag: service.refreshIntervalMinutes)
+        loginButton?.state = launchAtLogin ? .on : .off
+
+        for view in contentStack.arrangedSubviews {
+            contentStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+
+        if let err = service.errorMessage, service.groups.isEmpty {
+            let label = NSTextField(wrappingLabelWithString: "Couldn't fetch usage: \(err)")
+            label.font = .systemFont(ofSize: 11)
+            label.textColor = .systemOrange
+            contentStack.addArrangedSubview(label)
+        } else if service.groups.isEmpty {
+            let label = NSTextField(labelWithString: "Checking Antigravity quotas…")
+            label.font = .systemFont(ofSize: 11)
+            label.textColor = .secondaryLabelColor
+            contentStack.addArrangedSubview(label)
+        } else {
+            for group in service.groups {
+                let card = buildGroupCard(group: group, now: now)
+                contentStack.addArrangedSubview(card)
+                card.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+            }
+            if let err = service.errorMessage {
+                let warn = NSTextField(labelWithString: "⚠ \(err)")
+                warn.font = .systemFont(ofSize: 10)
+                warn.textColor = .systemOrange
+                warn.lineBreakMode = .byTruncatingTail
+                contentStack.addArrangedSubview(warn)
             }
         }
     }
-}
 
-struct GroupUsageCard: View {
-    let group: UsageGroup
-    let now: Date
+    private func buildGroupCard(group: UsageGroup, now: Date) -> NSView {
+        let container = NSView()
+        container.wantsLayer = true
+        container.layer?.cornerRadius = 10
+        container.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.055).cgColor
+        container.layer?.borderWidth = 0.75
+        container.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.toolTip = group.description ?? group.name
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(group.accentColor)
-                    .frame(width: 7, height: 7)
-                Text(group.shortName)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.primary)
-                Spacer()
-            }
-            .help(group.description ?? group.name)
+        let inner = NSStackView()
+        inner.orientation = .vertical
+        inner.alignment = .leading
+        inner.spacing = 7
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(inner)
 
-            VStack(spacing: 7) {
-                ForEach(sortedBuckets) { bucket in
-                    BucketRow(bucket: bucket, now: now)
-                }
-            }
+        NSLayoutConstraint.activate([
+            inner.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+            inner.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+            inner.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
+            inner.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -8)
+        ])
+
+        let header = NSStackView()
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 6
+
+        let dot = NSView()
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3.5
+        dot.layer?.backgroundColor = group.accentColor.cgColor
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 7),
+            dot.heightAnchor.constraint(equalToConstant: 7)
+        ])
+        header.addArrangedSubview(dot)
+
+        let nameLabel = NSTextField(labelWithString: group.shortName)
+        nameLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        nameLabel.textColor = .labelColor
+        header.addArrangedSubview(nameLabel)
+
+        inner.addArrangedSubview(header)
+
+        for bucket in group.sortedBuckets {
+            let row = buildBucketRow(bucket: bucket, now: now)
+            inner.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
         }
-        .padding(10)
-        .background(Color.primary.opacity(0.045))
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 0.75)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+        return container
     }
 
-    private var sortedBuckets: [UsageBucket] {
-        group.buckets.sorted { a, b in
-            if a.window == "5h" && b.window != "5h" { return true }
-            if a.window != "5h" && b.window == "5h" { return false }
-            return a.name < b.name
-        }
+    private func buildBucketRow(bucket: UsageBucket, now: Date) -> NSView {
+        let box = NSStackView()
+        box.orientation = .vertical
+        box.alignment = .leading
+        box.spacing = 4
+        box.translatesAutoresizingMaskIntoConstraints = false
+        box.toolTip = bucket.description ?? bucket.name
+
+        let top = NSStackView()
+        top.orientation = .horizontal
+        top.alignment = .firstBaseline
+        top.spacing = 6
+        top.translatesAutoresizingMaskIntoConstraints = false
+
+        let kindLabel = NSTextField(labelWithString: bucket.windowLabel)
+        kindLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        kindLabel.textColor = .secondaryLabelColor
+        top.addArrangedSubview(kindLabel)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        top.addArrangedSubview(spacer)
+
+        let resetLabel = NSTextField(labelWithString: bucket.resetCountdownText(now: now))
+        resetLabel.font = .systemFont(ofSize: 10)
+        resetLabel.textColor = .tertiaryLabelColor
+        top.addArrangedSubview(resetLabel)
+
+        let pctLabel = NSTextField(labelWithString: "\(bucket.percentInt)%")
+        pctLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        pctLabel.textColor = .labelColor
+        pctLabel.alignment = .right
+        pctLabel.translatesAutoresizingMaskIntoConstraints = false
+        pctLabel.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        top.addArrangedSubview(pctLabel)
+
+        box.addArrangedSubview(top)
+        top.widthAnchor.constraint(equalTo: box.widthAnchor).isActive = true
+
+        let bar = CapsuleProgressBar()
+        bar.fraction = CGFloat(bucket.clampedFraction)
+        bar.fillColor = bucket.statusColor
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.heightAnchor.constraint(equalToConstant: 6).isActive = true
+        box.addArrangedSubview(bar)
+        bar.widthAnchor.constraint(equalTo: box.widthAnchor).isActive = true
+
+        return box
     }
-}
 
-struct BucketRow: View {
-    let bucket: UsageBucket
-    let now: Date
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(bucket.windowLabel)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.secondary)
-                Spacer()
-                Text(bucket.resetCountdownText(now: now))
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary.opacity(0.85))
-                Text("\(bucket.percentInt)%")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundColor(.primary)
-                    .frame(width: 34, alignment: .trailing)
-            }
-
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.09))
-                    Capsule()
-                        .fill(bucket.statusColor)
-                        .frame(width: max(4, geo.size.width * CGFloat(max(0, min(1, bucket.remainingFraction)))))
-                        .animation(.easeOut(duration: 0.35), value: bucket.remainingFraction)
-                }
-            }
-            .frame(height: 6)
+    @objc private func didTapRefresh() { actions.onRefresh() }
+    @objc private func didTapToggleWidget() { actions.onToggleDesktopWidget() }
+    @objc private func didTapPin() { actions.onCyclePinMode() }
+    @objc private func didTapLogin() { actions.onToggleLaunchAtLogin() }
+    @objc private func didTapQuit() { actions.onQuit() }
+    @objc private func didSelectInterval(_ sender: NSPopUpButton) {
+        if let tag = sender.selectedItem?.tag {
+            actions.onSelectInterval(tag)
         }
-        .help(bucket.description ?? bucket.name)
     }
 }
